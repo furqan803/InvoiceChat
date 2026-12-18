@@ -91,6 +91,8 @@ def test_workspace_lifecycle(monkeypatch):
         assert '49.50' in a.get('/invoices/export').text
         session=expect(a.post('/chat/sessions',json={}),201)['id']
         expect(b.get(f'/chat/sessions/{session}'),404)
+        expect(b.patch(f'/chat/sessions/{session}',json={'title':'Other'}),404)
+        assert expect(a.patch(f'/chat/sessions/{session}',json={'title':'Payment review'}))['title']=='Payment review'
         expect(b.post(f'/chat/sessions/{session}/ask',json={'question':'total spend'}),404)
         answer=a.post(f'/chat/sessions/{session}/ask',json={'question':'What are the payment terms?'})
         assert answer.status_code==200 and 'bank transfer' in answer.text and 'event: done' in answer.text,answer.text

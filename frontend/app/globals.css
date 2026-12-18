@@ -179,9 +179,13 @@ label {
 }
 
 input:not([type='checkbox']),
-select,
 textarea {
   display: block;
+}
+
+input:not([type='checkbox']),
+select,
+textarea {
   width: 100%;
   min-width: 0;
   min-height: 38px;
@@ -231,8 +235,10 @@ textarea::placeholder {
 select {
   appearance: none;
   -webkit-appearance: none;
+  -moz-appearance: none;
   height: 38px;
-  padding-right: 32px;
+  padding: 0 32px 0 11px;
+  line-height: normal;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
@@ -240,6 +246,10 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+select::picker-icon {
+  display: none;
 }
 
 /* Buttons */
@@ -1229,8 +1239,34 @@ td small,
 .history-row {
   display: flex;
   align-items: center;
+  gap: 2px;
   border-radius: var(--radius-sm);
   min-width: 0;
+}
+
+.history-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-right: 2px;
+}
+
+.history-actions .icon-btn {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 4px;
+}
+
+.chat-panel.dragging {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.chat-scope {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .history-row:hover {
@@ -1269,11 +1305,11 @@ td small,
 }
 
 .chat-top select {
-  width: min(100%, 210px);
+  width: min(100%, 240px);
   height: 34px;
   min-height: 34px;
   font-size: 12.5px;
-  padding: 5px 30px 5px 10px;
+  padding: 0 30px 0 10px;
 }
 
 .chat-messages {
@@ -1337,6 +1373,13 @@ td small,
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+.composer-upload,
+.composer-send {
+  min-width: 38px;
+  height: 38px;
+  padding: 0 10px;
 }
 
 .turn {

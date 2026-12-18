@@ -5,11 +5,13 @@ import {
   FileText,
   History,
   MessageSquare,
+  Paperclip,
+  Pencil,
   Plus,
   Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, Busy, message, Modal, Notice, request, source } from './shared';
 import type { Citation, Doc } from './shared';
 
@@ -32,25 +34,55 @@ const SAMPLE_PROMPTS = [
   'Which vendor has the highest spend?',
 ];
 
-export function Chat({ docs }: { docs: Doc[] }) {
+export function Chat({
+  docs,
+  refreshDocs,
+}: {
+  docs: Doc[];
+  refreshDocs: () => Promise<void>;
+}) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [session, setSession] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
   const [selection, setSelection] = useState('');
+  const [manualScope, setManualScope] = useState(false);
   const [pending, setPending] = useState<{
     question: string;
     answer: string;
   } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState('');
   const [error, setError] = useState('');
   const [remove, setRemove] = useState<Session | null>(null);
+  const [renaming, setRenaming] = useState<Session | null>(null);
+  const [renameTitle, setRenameTitle] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
 
   const abort = useRef<AbortController | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const historyReq = useRef<AbortController | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const latestDocIdRef = useRef<string>('');
 
-  const available = docs.filter((doc) => doc.status === 'Ready');
+  const orderedDocs = useMemo(
+    () =>
+      [...docs]
+        .filter((doc) => doc.status !== 'Deleting')
+        .sort(
+          (a, b) =>
+            Date.parse(b.created_at || '') - Date.parse(a.created_at || '')
+        ),
+    [docs]
+  );
+
+  const selectedDoc = useMemo(
+    () => orderedDocs.find((doc) => doc.id === selection) || null,
+    [orderedDocs, selection]
+  );
+
   const load = () => api<Session[]>('/chat/sessions').then(setSessions);
 
   useEffect(() => {
@@ -61,9 +93,94 @@ export function Chat({ docs }: { docs: Doc[] }) {
     };
   }, []);
 
+  // Automatically default to the latest uploaded document and auto-switch
+  // whenever a newer document is uploaded, while respecting manual selection.
+  useEffect(() => {
+    const newest = orderedDocs[0];
+    if (!newest) {
+      latestDocIdRef.current = '';
+      if (selection) setSelection('');
+      return;
+    }
+
+    const selectionMissing =
+      selection !== '' && !orderedDocs.some((doc) => doc.id === selection);
+
+    if (newest.id !== latestDocIdRef.current) {
+      latestDocIdRef.current = newest.id;
+      setSelection(newest.id);
+      setManualScope(false);
+      return;
+    }
+
+    if (selectionMissing || (!manualScope && selection === '')) {
+      setSelection(newest.id);
+    }
+  }, [orderedDocs, selection, manualScope]);
+
+  // Poll faster while the selected document is still being processed.
+  useEffect(() => {
+    if (
+      !selectedDoc ||
+      (selectedDoc.status !== 'Uploaded' && selectedDoc.status !== 'Processing')
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshDocs();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [selectedDoc?.id, selectedDoc?.status, refreshDocs]);
+
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'nearest' });
   }, [turns, pending]);
+
+  async function uploadFromChat(list: FileList | File[] | null) {
+    if (!list?.length || uploading) return;
+    setUploading(true);
+    setError('');
+    setUploadNotice('');
+
+    const errors: string[] = [];
+    let lastUploaded: { id: string; name: string; status: string } | null = null;
+
+    for (const item of Array.from(list)) {
+      try {
+        if (item.size > 20 * 1024 * 1024 || !item.size) {
+          throw new Error('File must be between 1 byte and 20 MB.');
+        }
+        const form = new FormData();
+        form.append('file', item);
+        const res = await api<{ id: string; status: string }>(
+          '/documents',
+          'POST',
+          form
+        );
+        lastUploaded = { id: res.id, name: item.name, status: res.status };
+      } catch (err) {
+        errors.push(`${item.name}: ${message(err)}`);
+      }
+    }
+
+    if (errors.length) {
+      setError(errors.join(' · '));
+    }
+
+    if (lastUploaded) {
+      latestDocIdRef.current = lastUploaded.id;
+      setSelection(lastUploaded.id);
+      setManualScope(false);
+      setUploadNotice(
+        lastUploaded.status === 'Ready'
+          ? `Uploaded ${lastUploaded.name} and selected it for your next question.`
+          : `Uploaded ${lastUploaded.name}. Processing will finish shortly.`
+      );
+      await refreshDocs();
+    }
+
+    setUploading(false);
+  }
 
   async function open(id: string) {
     historyReq.current?.abort();
@@ -81,9 +198,12 @@ export function Chat({ docs }: { docs: Doc[] }) {
     setSessionLoading(true);
 
     try {
-      const items = await api<Turn[]>(`/chat/sessions/${id}`, 'GET', undefined, {
-        signal: controller.signal,
-      });
+      const items = await api<Turn[]>(
+        `/chat/sessions/${id}`,
+        'GET',
+        undefined,
+        { signal: controller.signal }
+      );
       if (!controller.signal.aborted) {
         setTurns(items);
       }
@@ -102,9 +222,19 @@ export function Chat({ docs }: { docs: Doc[] }) {
     const q = rawQuestion.trim();
     if (!q || abort.current) return;
 
+    if (selectedDoc && selectedDoc.status !== 'Ready') {
+      setError(
+        selectedDoc.status === 'Failed'
+          ? `${selectedDoc.name} failed processing. Retry it in Documents or select another file.`
+          : `${selectedDoc.name} is still processing. Please wait a moment and try again.`
+      );
+      return;
+    }
+
     const controller = new AbortController();
     abort.current = controller;
     setError('');
+    setUploadNotice('');
     setQuestion('');
     setPending({ question: q, answer: '' });
 
@@ -128,8 +258,8 @@ export function Chat({ docs }: { docs: Doc[] }) {
         {
           question: q,
           document_ids:
-            selection && available.some((doc) => doc.id === selection)
-              ? [selection]
+            selectedDoc && selectedDoc.status === 'Ready'
+              ? [selectedDoc.id]
               : [],
         },
         { signal: controller.signal }
@@ -229,7 +359,10 @@ export function Chat({ docs }: { docs: Doc[] }) {
       <div className="page-head">
         <div>
           <h1>Chat</h1>
-          <p>Query uploaded documents with source citations or run invoice totals.</p>
+          <p>
+            Upload documents directly or query your latest invoice with source
+            citations.
+          </p>
         </div>
       </div>
 
@@ -244,6 +377,7 @@ export function Chat({ docs }: { docs: Doc[] }) {
               type="button"
               className="icon-btn"
               aria-label="New conversation"
+              title="New conversation"
               disabled={!!pending}
               onClick={() => void open('')}
             >
@@ -268,15 +402,31 @@ export function Chat({ docs }: { docs: Doc[] }) {
                 >
                   {item.title}
                 </button>
-                <button
-                  type="button"
-                  className="icon-btn danger-text"
-                  aria-label={'Delete conversation ' + item.title}
-                  disabled={!!pending}
-                  onClick={() => setRemove(item)}
-                >
-                  <Trash2 size={14} />
-                </button>
+                <div className="history-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={'Rename conversation ' + item.title}
+                    title="Rename conversation"
+                    disabled={!!pending}
+                    onClick={() => {
+                      setRenaming(item);
+                      setRenameTitle(item.title);
+                    }}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn danger-text"
+                    aria-label={'Delete conversation ' + item.title}
+                    title="Delete conversation"
+                    disabled={!!pending}
+                    onClick={() => setRemove(item)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             ))
           ) : (
@@ -284,7 +434,23 @@ export function Chat({ docs }: { docs: Doc[] }) {
           )}
         </aside>
 
-        <section className="panel">
+        <section
+          className={dragging ? 'panel chat-panel dragging' : 'panel chat-panel'}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDragging(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            void uploadFromChat(e.dataTransfer.files);
+          }}
+        >
           <header className="chat-top">
             <div className="file-cell">
               <span className="file-icon" aria-hidden="true">
@@ -292,23 +458,39 @@ export function Chat({ docs }: { docs: Doc[] }) {
               </span>
               <div>
                 <b>Document Q&amp;A</b>
-                <small>Grounded in your workspace documents</small>
+                <small>
+                  {selectedDoc
+                    ? `Active: ${selectedDoc.name}${
+                        selectedDoc.status !== 'Ready'
+                          ? ` (${selectedDoc.status})`
+                          : ''
+                      }`
+                    : 'Searching across all ready documents'}
+                </small>
               </div>
             </div>
 
-            <select
-              disabled={!!pending}
-              aria-label="Document scope"
-              value={selection}
-              onChange={(e) => setSelection(e.target.value)}
-            >
-              <option value="">All documents</option>
-              {available.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {doc.name}
-                </option>
-              ))}
-            </select>
+            <div className="chat-scope">
+              <select
+                disabled={!!pending}
+                aria-label="Document scope"
+                value={selection}
+                onChange={(e) => {
+                  setSelection(e.target.value);
+                  setManualScope(true);
+                  setError('');
+                }}
+              >
+                {orderedDocs.map((doc, idx) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.name}
+                    {idx === 0 ? ' (Latest)' : ''}
+                    {doc.status !== 'Ready' ? ` · ${doc.status}` : ''}
+                  </option>
+                ))}
+                <option value="">All documents</option>
+              </select>
+            </div>
           </header>
 
           <div className="chat-messages" aria-live="polite">
@@ -320,7 +502,10 @@ export function Chat({ docs }: { docs: Doc[] }) {
                   <MessageSquare size={20} strokeWidth={1.75} />
                 </span>
                 <h2>Ask about your invoices</h2>
-                <p>Select a sample query below or enter your own question.</p>
+                <p>
+                  Upload a PDF or image below, pick a sample query, or ask your
+                  own question.
+                </p>
                 <div className="chat-prompts">
                   {SAMPLE_PROMPTS.map((prompt) => (
                     <button
@@ -338,7 +523,9 @@ export function Chat({ docs }: { docs: Doc[] }) {
               <>
                 {turns.map((turn) => (
                   <article className={'turn ' + turn.role} key={turn.id}>
-                    <small>{turn.role === 'assistant' ? 'Answer' : 'You'}</small>
+                    <small>
+                      {turn.role === 'assistant' ? 'Answer' : 'You'}
+                    </small>
                     <p>{turn.content}</p>
                     {turn.role === 'assistant' && renderCitations(turn)}
                   </article>
@@ -363,6 +550,7 @@ export function Chat({ docs }: { docs: Doc[] }) {
 
           <div className="chat-bottom">
             <Notice>{error}</Notice>
+            <Notice good>{uploadNotice}</Notice>
 
             <form
               className="composer"
@@ -371,20 +559,51 @@ export function Chat({ docs }: { docs: Doc[] }) {
                 void send(question);
               }}
             >
+              <button
+                type="button"
+                className="button secondary composer-upload"
+                aria-label="Upload document"
+                title="Upload PDF, JPG, or PNG"
+                disabled={uploading || !!pending}
+                onClick={() => fileInput.current?.click()}
+              >
+                {uploading ? <Busy /> : <Paperclip size={16} />}
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png"
+                multiple
+                hidden
+                onChange={(e) => {
+                  void uploadFromChat(e.currentTarget.files);
+                  e.currentTarget.value = '';
+                }}
+              />
+
               <textarea
                 rows={2}
                 aria-label="Ask a question"
-                placeholder="Ask a question about your invoices…"
+                placeholder={
+                  selectedDoc
+                    ? `Ask about ${selectedDoc.name}…`
+                    : 'Ask a question about your invoices…'
+                }
                 maxLength={3500}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (
+                    e.key === 'Enter' &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
                     e.preventDefault();
-                    if (!sessionLoading) void send(question);
+                    if (!sessionLoading && !uploading) void send(question);
                   }
                 }}
               />
+
               {pending ? (
                 <button
                   type="button"
@@ -395,9 +614,9 @@ export function Chat({ docs }: { docs: Doc[] }) {
                 </button>
               ) : (
                 <button
-                  className="button primary"
+                  className="button primary composer-send"
                   aria-label="Send question"
-                  disabled={!question.trim() || sessionLoading}
+                  disabled={!question.trim() || sessionLoading || uploading}
                 >
                   <ArrowUp size={17} />
                 </button>
@@ -405,17 +624,81 @@ export function Chat({ docs }: { docs: Doc[] }) {
             </form>
 
             <small>
-              Verify important figures against source documents.{' '}
+              Attach or drop PDF, JPG, or PNG files directly here. Verify figures
+              against originals.{' '}
               <Link href="/settings/providers">Model settings</Link>
             </small>
           </div>
         </section>
       </div>
 
+      {renaming && (
+        <Modal
+          title="Rename conversation"
+          onClose={() => {
+            if (!renameBusy) setRenaming(null);
+          }}
+        >
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const nextTitle = renameTitle.trim();
+              if (!nextTitle) return;
+              setRenameBusy(true);
+              try {
+                const updated = await api<Session>(
+                  `/chat/sessions/${renaming.id}`,
+                  'PATCH',
+                  { title: nextTitle }
+                );
+                setSessions((prev) =>
+                  prev.map((s) => (s.id === updated.id ? updated : s))
+                );
+                setRenaming(null);
+              } catch (err) {
+                setError(message(err));
+              } finally {
+                setRenameBusy(false);
+              }
+            }}
+          >
+            <label>
+              Conversation name
+              <input
+                autoFocus
+                required
+                maxLength={100}
+                value={renameTitle}
+                onChange={(e) => setRenameTitle(e.target.value)}
+                placeholder="Enter conversation name"
+              />
+            </label>
+            <div className="actions modal-actions">
+              <button
+                type="button"
+                className="button secondary"
+                disabled={renameBusy}
+                onClick={() => setRenaming(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button primary"
+                disabled={renameBusy || !renameTitle.trim()}
+              >
+                {renameBusy ? <Busy /> : 'Save'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
       {remove && (
         <Modal title="Delete conversation" onClose={() => setRemove(null)}>
           <p>
-            Messages and citations in this conversation will be permanently removed.
+            Messages and citations in this conversation will be permanently
+            removed.
           </p>
           <div className="actions modal-actions">
             <button

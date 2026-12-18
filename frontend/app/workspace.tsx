@@ -373,7 +373,7 @@ export function Workspace({ screen }: { screen: string }) {
               onDelete={(ids) => declareDelete('delete', ids)}
             />
           ) : view === 'chat' ? (
-            <Chat docs={docs} />
+            <Chat docs={docs} refreshDocs={loadDocs} />
           ) : view === 'invoices' ? (
             <Invoices />
           ) : view === 'settings/providers' ? (

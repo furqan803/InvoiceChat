@@ -19,6 +19,10 @@ class Session(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field('New conversation',min_length=1,max_length=100)
 
+class RenameSession(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: str = Field(min_length=1,max_length=100)
+
 class Question(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     question: str = Field(min_length=1,max_length=3500)
@@ -44,6 +48,13 @@ def messages(session:UUID,user=Depends(current_user)):
         return conn.execute('''SELECT * FROM (SELECT id,role,content,citations,created_at FROM chat_messages WHERE user_id=%s AND session_id=%s
           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(citations) c JOIN documents d ON d.id::text=c->>'document_id' AND d.user_id=%s WHERE d.status='Deleting')
           ORDER BY id DESC LIMIT 200) recent ORDER BY id''',(user,session,user)).fetchall()
+
+@router.patch('/sessions/{session}')
+def rename(session:UUID,body:RenameSession,user=Depends(current_user)):
+    with db(user,lock=True,active=True) as conn:
+        row = conn.execute('UPDATE chat_sessions SET title=%s WHERE user_id=%s AND id=%s RETURNING id,title,created_at',(body.title,user,session)).fetchone()
+    if not row: raise Problem('Conversation not found.',404)
+    return row
 
 @router.delete('/sessions/{session}')
 def remove(session:UUID,user=Depends(current_user)):

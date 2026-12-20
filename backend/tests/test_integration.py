@@ -89,6 +89,8 @@ def test_workspace_lifecycle(monkeypatch):
         expect(a.put(f'/invoices/{invoice_id}',json={'vendor':'Sample Vendor','number_alias':None}),422)
         expect(a.put(f'/invoices/{invoice_id}',json={'vendor':'Sample Vendor','invoice_number':'INV-100','currency':'USD','total':'49.50','line_items':detail['line_items']}))
         assert '49.50' in a.get('/invoices/export').text
+        selected_csv = a.get(f'/invoices/export?ids={invoice_id}').text
+        assert 'Services' in selected_csv and '49.50' in selected_csv
         session=expect(a.post('/chat/sessions',json={}),201)['id']
         expect(b.get(f'/chat/sessions/{session}'),404)
         expect(b.patch(f'/chat/sessions/{session}',json={'title':'Other'}),404)

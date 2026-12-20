@@ -1305,11 +1305,11 @@ td small,
 }
 
 .chat-top select {
-  width: min(100%, 240px);
+  width: min(100%, 260px);
   height: 34px;
   min-height: 34px;
   font-size: 12.5px;
-  padding: 0 30px 0 10px;
+  padding: 0 34px 0 10px;
 }
 
 .chat-messages {

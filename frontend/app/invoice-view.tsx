@@ -72,6 +72,7 @@ export function Invoices() {
   const [currency, setCurrency] = useState('');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
+  const [checked, setChecked] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState('');
   const [editing, setEditing] = useState<Row | null>(null);
@@ -84,6 +85,15 @@ export function Invoices() {
     ...(start ? { start } : {}),
     ...(end ? { end } : {}),
   }).toString();
+
+  const selected = checked.filter((id) => rows.some((row) => row.id === id));
+  const allSelected =
+    rows.length > 0 && rows.every((row) => selected.includes(row.id));
+
+  const exportHref = selected.length
+    ? '/api/invoices/export?' +
+      new URLSearchParams({ ids: selected.join(',') }).toString()
+    : '/api/invoices/export?' + query;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,12 +127,33 @@ export function Invoices() {
       <div className="page-head">
         <div>
           <h1>Invoices</h1>
-          <p>Review, edit, and export extracted invoice records.</p>
+          <p>
+            Review, edit, and export extracted invoice records with line items
+            for Excel.
+          </p>
         </div>
-        <a className="button secondary" href={'/api/invoices/export?' + query}>
-          <Download size={15} />
-          Export CSV
-        </a>
+        <div className="actions">
+          {selected.length > 0 && (
+            <button
+              type="button"
+              className="button subtle"
+              onClick={() => setChecked([])}
+            >
+              Clear ({selected.length})
+            </button>
+          )}
+          <a
+            className={
+              selected.length > 0 ? 'button primary' : 'button secondary'
+            }
+            href={exportHref}
+          >
+            <Download size={15} />
+            {selected.length > 0
+              ? `Export CSV (${selected.length} selected)`
+              : 'Export CSV'}
+          </a>
+        </div>
       </div>
 
       <Notice>{error}</Notice>
@@ -130,7 +161,13 @@ export function Invoices() {
 
       <section className="panel">
         <div className="section-head">
-          <h2>Invoice register</h2>
+          <div>
+            <h2>Invoice register</h2>
+            <p>
+              Select one or more rows to export specific invoices, or export all
+              matching records.
+            </p>
+          </div>
         </div>
 
         <div className="filters">
@@ -181,6 +218,7 @@ export function Invoices() {
               setCurrency('');
               setStart('');
               setEnd('');
+              setChecked([]);
             }}
           >
             Reset
@@ -196,6 +234,21 @@ export function Invoices() {
             <table>
               <thead>
                 <tr>
+                  <th>
+                    <input
+                      type="checkbox"
+                      aria-label="Select visible invoices"
+                      checked={allSelected}
+                      onChange={(e) => {
+                        const ids = rows.map((row) => row.id);
+                        setChecked(
+                          e.target.checked
+                            ? [...new Set([...checked, ...ids])]
+                            : checked.filter((id) => !ids.includes(id))
+                        );
+                      }}
+                    />
+                  </th>
                   <th>Vendor / Source</th>
                   <th>Invoice #</th>
                   <th>Invoice date</th>
@@ -205,46 +258,85 @@ export function Invoices() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <b>{row.vendor || 'Unknown vendor'}</b>
-                      {row.corrected && <span className="tag-muted">Edited</span>}
-                      <small>{row.document_name}</small>
-                    </td>
-                    <td className="mono">{row.invoice_number || '—'}</td>
-                    <td className="tabular">{day(row.invoice_date as string | null)}</td>
-                    <td className="tabular">{day(row.due_date as string | null)}</td>
-                    <td className="total num-col">{money(row.total, row.currency)}</td>
-                    <td>
-                      <div className="actions nowrap">
-                        <a
-                          href={source(row.document_id)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="icon-btn"
-                          aria-label="Open source"
-                        >
-                          <ExternalLink size={15} />
-                        </a>
-                        <button
-                          type="button"
-                          className="button subtle"
-                          onClick={async () => {
-                            try {
-                              setEditing(await api<Row>(`/invoices/${row.id}`));
-                            } catch (err) {
-                              setError(message(err));
+                {rows.map((row) => {
+                  const rowLabel = row.vendor || row.document_name;
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={'Select ' + rowLabel}
+                          checked={selected.includes(row.id)}
+                          onChange={(e) =>
+                            setChecked(
+                              e.target.checked
+                                ? [...checked, row.id]
+                                : checked.filter((id) => id !== row.id)
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <b>{row.vendor || 'Unknown vendor'}</b>
+                        {row.corrected && (
+                          <span className="tag-muted">Edited</span>
+                        )}
+                        <small>{row.document_name}</small>
+                      </td>
+                      <td className="mono">{row.invoice_number || '—'}</td>
+                      <td className="tabular">
+                        {day(row.invoice_date as string | null)}
+                      </td>
+                      <td className="tabular">
+                        {day(row.due_date as string | null)}
+                      </td>
+                      <td className="total num-col">
+                        {money(row.total, row.currency)}
+                      </td>
+                      <td>
+                        <div className="actions nowrap">
+                          <a
+                            href={
+                              '/api/invoices/export?' +
+                              new URLSearchParams({ ids: row.id }).toString()
                             }
-                          }}
-                        >
-                          <Pencil size={14} />
-                          Edit
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                            className="icon-btn"
+                            title="Export this invoice as CSV"
+                            aria-label={'Export CSV for ' + rowLabel}
+                          >
+                            <Download size={15} />
+                          </a>
+                          <a
+                            href={source(row.document_id)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="icon-btn"
+                            title="Open source document"
+                            aria-label="Open source"
+                          >
+                            <ExternalLink size={15} />
+                          </a>
+                          <button
+                            type="button"
+                            className="button subtle"
+                            onClick={async () => {
+                              try {
+                                setEditing(
+                                  await api<Row>(`/invoices/${row.id}`)
+                                );
+                              } catch (err) {
+                                setError(message(err));
+                              }
+                            }}
+                          >
+                            <Pencil size={14} />
+                            Edit
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -306,7 +398,9 @@ function Editor({
             await api(`/invoices/${row.id}`, 'PUT', {
               ...Object.fromEntries(FIELDS.map((f) => [f, normalize(vals[f])])),
               line_items: items.map((item) =>
-                Object.fromEntries(ITEM_FIELDS.map((k) => [k, normalize(item[k])]))
+                Object.fromEntries(
+                  ITEM_FIELDS.map((k) => [k, normalize(item[k])])
+                )
               ),
             });
             finish();

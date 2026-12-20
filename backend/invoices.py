@@ -34,14 +34,75 @@ def csv_cell(value):
     if isinstance(value,str) and (value.lstrip().startswith(('=','+','-','@')) or value.startswith(('\t','\r','\n'))): return "'"+value
     return value
 
+CSV_HEADERS = [
+    'Vendor', 'Invoice Number', 'Invoice Date', 'Due Date', 'Currency',
+    'Item Description', 'Quantity', 'Unit Price', 'Line Amount',
+    'Subtotal', 'Tax', 'Invoice Total', 'Source File',
+]
+
+def fmt_money(value):
+    if value is None: return ''
+    try: return f'{float(value):.2f}'
+    except (TypeError, ValueError): return str(value)
+
+def fmt_qty(value):
+    if value is None: return ''
+    try:
+        num = float(value)
+        return str(int(num)) if num.is_integer() else f'{num:g}'
+    except (TypeError, ValueError):
+        return str(value)
+
+def parse_ids(raw):
+    if not raw: return []
+    items = [part.strip() for part in raw.split(',') if part.strip()]
+    if len(items) > 500: raise Problem('Too many invoices selected for export.', 400)
+    try: return [UUID(part) for part in items]
+    except ValueError: raise Problem('Invalid invoice selection.', 422) from None
+
 @router.get('/export')
-def export(q:str=Query('',max_length=200),currency:str=Query('',pattern=r'^(|[A-Z]{3})$'),start:date|None=None,end:date|None=None,user=Depends(current_user)):
-    with db(user) as conn: rows = list_rows(conn,user,q,currency,start,end)
+def export(q:str=Query('',max_length=200),currency:str=Query('',pattern=r'^(|[A-Z]{3})$'),start:date|None=None,end:date|None=None,ids:str=Query('',max_length=20000),user=Depends(current_user)):
+    selected = parse_ids(ids)
+    with db(user) as conn:
+        if selected:
+            rows = conn.execute('SELECT i.*,d.name AS document_name '+BASE+' AND i.id=ANY(%s::uuid[]) ORDER BY i.invoice_date DESC NULLS LAST,i.id',(user,selected)).fetchall()
+        else:
+            rows = list_rows(conn,user,q,currency,start,end)
+        invoice_ids = [r['id'] for r in rows]
+        by_invoice = {}
+        if invoice_ids:
+            for item in conn.execute('SELECT invoice_id,description,quantity,unit_price,amount FROM invoice_items WHERE user_id=%s AND invoice_id=ANY(%s::uuid[]) ORDER BY invoice_id,position',(user,invoice_ids)).fetchall():
+                by_invoice.setdefault(item['invoice_id'],[]).append(item)
     buffer = StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(COLUMNS+['document_name'])
-    writer.writerows([csv_cell(row[k]) for k in COLUMNS+['document_name']] for row in rows)
-    return Response(buffer.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="invoices.csv"'})
+    buffer.write('\ufeff')
+    writer = csv.writer(buffer,lineterminator='\r\n')
+    writer.writerow(CSV_HEADERS)
+    for row in rows:
+        items = by_invoice.get(row['id']) or [None]
+        for idx, item in enumerate(items):
+            first = idx == 0
+            writer.writerow([csv_cell(v) for v in [
+                row['vendor'] or 'Unknown vendor',
+                row['invoice_number'] or '',
+                str(row['invoice_date']) if row['invoice_date'] else '',
+                str(row['due_date']) if row['due_date'] else '',
+                row['currency'] or '',
+                item['description'] if item else '',
+                fmt_qty(item['quantity']) if item else '',
+                fmt_money(item['unit_price']) if item else '',
+                fmt_money(item['amount']) if item else '',
+                fmt_money(row['subtotal']) if first else '',
+                fmt_money(row['tax']) if first else '',
+                fmt_money(row['total']) if first else '',
+                row['document_name'] or '',
+            ]])
+    filename = 'invoices.csv'
+    if len(rows) == 1:
+        stem = re.sub(r'[^A-Za-z0-9._-]+','-',(rows[0]['invoice_number'] or rows[0]['vendor'] or 'invoice').strip()).strip('-')[:60] or 'invoice'
+        filename = f'invoice-{stem}.csv'
+    elif selected:
+        filename = 'invoices-selected.csv'
+    return Response(buffer.getvalue().encode('utf-8'),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':f'attachment; filename="{filename}"'})
 
 def get_row(conn,user,invoice):
     row = conn.execute('SELECT i.*,d.name AS document_name '+BASE+' AND i.id=%s',(user,invoice)).fetchone()
